@@ -1,0 +1,756 @@
+<script>
+// ============================================================
+// KU COURSES DATA
+// ============================================================
+const KU_COURSES = {
+  'Computing & Informatics':['BSc Computer Science','BSc Information Technology','BSc Software Engineering','BEd Science (Computer Science)','Diploma in IT'],
+  'Engineering':['BSc Electrical & Electronic Engineering','BSc Mechanical Engineering','BSc Civil Engineering','BSc Mechatronics Engineering'],
+  'Business':['BBA (Accounting)','BBA (Marketing)','BBA (Human Resource Management)','BBA (Finance)','BBA (Entrepreneurship)','Bachelor of Commerce'],
+  'Education':['BEd Arts','BEd Science','BEd Early Childhood','BEd Special Needs','BEd Physical Education'],
+  'Pure & Applied Sciences':['BSc Mathematics','BSc Physics','BSc Chemistry','BSc Biology','BSc Biochemistry','BSc Environmental Science','BSc Statistics'],
+  'Humanities & Social Sciences':['BA Literature','BA History','BA Sociology','BA Journalism','BA Communication Studies','BA International Relations'],
+  'Law':['LLB (Law)'],
+  'Agriculture':['BSc Agriculture','BSc Food Science & Technology','BSc Horticulture','BSc Agricultural Economics'],
+  'Health Sciences':['BSc Nursing','BSc Medical Laboratory Sciences','BSc Nutrition & Dietetics'],
+  'Economics':['BA Economics','BSc Applied Statistics','BSc Actuarial Science']
+};
+
+function updateCourses() {
+  const school = document.getElementById('reg-school').value;
+  const sel = document.getElementById('reg-co');
+  const courses = KU_COURSES[school] || [];
+  sel.innerHTML = courses.length
+    ? courses.map(c=>`<option value="${c}">${c}</option>`).join('')
+    : '<option value="">-- Select school first --</option>';
+}
+
+// room "Other" toggle
+document.addEventListener('change', e => {
+  if (e.target.id === 'c-room') {
+    document.getElementById('c-room-other-wrap').style.display = e.target.value === 'Other' ? '' : 'none';
+  }
+});
+
+// ============================================================
+// API CONFIG
+// ============================================================
+const API = { auth:'api/auth.php', sessions:'api/sessions.php', attendance:'api/attendance.php', admin:'api/admin.php' };
+
+// ============================================================
+// STATE
+// ============================================================
+let currentUser=null, currentRole=null, manageId=null, markId=null;
+let timerInt=null, liveInt=null, manageData=null, currentTTId=null;
+
+// ============================================================
+// HTTP
+// ============================================================
+async function api(endpoint,action,method='GET',body=null){
+  const url=`${endpoint}?action=${action}`;
+  const opts={method,credentials:'same-origin',headers:{'Content-Type':'application/json'}};
+  if(body) opts.body=JSON.stringify(body);
+  try{ const res=await fetch(url,opts); return await res.json(); }
+  catch{ return {status:'error',message:'Network error. Check your connection.',data:null}; }
+}
+async function GET(ep,action,params=''){
+  try{ const res=await fetch(`${ep}?action=${action}${params}`,{credentials:'same-origin'}); return await res.json(); }
+  catch{ return {status:'error',message:'Network error',data:null}; }
+}
+
+// ============================================================
+// NAVIGATION
+// ============================================================
+function nav(pageId){
+  document.querySelectorAll('.page').forEach(p=>{p.style.display='none';p.classList.remove('active');});
+  const el=document.getElementById(pageId); el.style.display='block'; el.classList.add('active');
+}
+function openSidebar(sbId,ovId){ document.getElementById(sbId).classList.add('open'); document.getElementById(ovId).classList.add('open'); }
+function closeSidebar(){ document.querySelectorAll('.sidebar').forEach(s=>s.classList.remove('open')); document.querySelectorAll('.sb-ov').forEach(o=>o.classList.remove('open')); }
+function openModal(id){ document.getElementById(id).classList.add('open'); }
+function closeModal(id){ document.getElementById(id).classList.remove('open'); }
+
+function updateLoginUI(){
+  const role=document.getElementById('login-role').value;
+  const rl=document.getElementById('login-reg-link');
+  if(role==='admin'){rl.style.display='none';return;}
+  rl.innerHTML=role==='lecturer'
+    ?'No account? <a onclick="nav(\'page-register-lecturer\')">Register as a lecturer</a>'
+    :'No account? <a onclick="nav(\'page-register\')">Register as student</a> or <a onclick="nav(\'page-register-lecturer\')">register as lecturer</a>';
+  rl.style.display='';
+}
+function showAdminLogin(){ nav('page-login'); document.getElementById('login-role').value='admin'; updateLoginUI(); }
+function openForgotModal(){
+  document.getElementById('forgot-alert').innerHTML='';
+  document.getElementById('forgot-token-section').style.display='none';
+  document.getElementById('forgot-type').value=document.getElementById('login-role').value||'student';
+  openModal('modal-forgot');
+}
+
+// ============================================================
+// AUTH
+// ============================================================
+async function handleLogin(){
+  const btn=document.getElementById('login-btn');
+  const role=document.getElementById('login-role').value;
+  const email=document.getElementById('login-email').value.trim();
+  const password=document.getElementById('login-password').value;
+  const alertEl=document.getElementById('login-alert');
+  if(!email||!password){showAlert(alertEl,'error','Please fill in all fields.');return;}
+  btn.disabled=true; btn.textContent='Signing in...';
+  const action={student:'login_student',lecturer:'login_lecturer',admin:'login_admin'}[role];
+  const res=await api(API.auth,action,'POST',{email,password});
+  btn.disabled=false; btn.textContent='Log In';
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  alertEl.innerHTML='';
+  currentUser=res.data.user; currentRole=res.data.role;
+  if(currentRole==='student') loadStudentApp();
+  else if(currentRole==='lecturer') loadLecturerApp();
+  else loadAdminApp();
+}
+
+async function handleRegister(){
+  const btn=document.getElementById('reg-btn');
+  const alertEl=document.getElementById('reg-alert');
+  const payload={first_name:document.getElementById('reg-fn').value.trim(),last_name:document.getElementById('reg-ln').value.trim(),reg_number:document.getElementById('reg-rn').value.trim(),email:document.getElementById('reg-em').value.trim(),course:document.getElementById('reg-co').value,year_of_study:parseInt(document.getElementById('reg-yr').value),password:document.getElementById('reg-pw').value};
+  if(!payload.first_name||!payload.email||!payload.reg_number||!payload.password||!payload.course){showAlert(alertEl,'error','Please fill in all fields.');return;}
+  btn.disabled=true; btn.textContent='Creating...';
+  const res=await api(API.auth,'register_student','POST',payload);
+  btn.disabled=false; btn.textContent='Create Account';
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  currentUser=res.data.user; currentRole='student'; loadStudentApp();
+}
+
+async function handleLecturerRegister(){
+  const btn=document.getElementById('lreg-btn');
+  const alertEl=document.getElementById('lreg-alert');
+  const payload={full_name:document.getElementById('lreg-name').value.trim(),email:document.getElementById('lreg-em').value.trim(),department:document.getElementById('lreg-dept').value.trim(),phone:document.getElementById('lreg-phone').value.trim(),password:document.getElementById('lreg-pw').value};
+  if(!payload.full_name||!payload.email||!payload.password){showAlert(alertEl,'error','Name, email and password are required.');return;}
+  btn.disabled=true; btn.textContent='Submitting...';
+  const res=await api(API.auth,'register_lecturer','POST',payload);
+  btn.disabled=false; btn.textContent='Submit for Approval';
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  showAlert(alertEl,'success',res.message);
+  setTimeout(()=>nav('page-login'),2500);
+}
+
+async function logout(){
+  await api(API.auth,'logout','POST');
+  currentUser=null; currentRole=null;
+  clearInterval(timerInt); clearInterval(liveInt);
+  nav('page-landing');
+}
+
+async function doForgotPw(){
+  const alertEl=document.getElementById('forgot-alert');
+  const email=document.getElementById('forgot-email').value.trim();
+  const type=document.getElementById('forgot-type').value;
+  if(!email){showAlert(alertEl,'error','Please enter your email.');return;}
+  const res=await api(API.auth,'request_reset','POST',{email,user_type:type});
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  if(res.data?.token){document.getElementById('forgot-token-display').textContent=res.data.token;document.getElementById('forgot-token-section').style.display='block';showAlert(alertEl,'info','Token generated.');}
+  else showAlert(alertEl,'success',res.message);
+}
+async function doResetWithToken(){
+  const alertEl=document.getElementById('forgot-alert');
+  const token=document.getElementById('forgot-token-display').textContent;
+  const pw=document.getElementById('reset-pw').value;
+  const confirm=document.getElementById('reset-pw2').value;
+  if(pw!==confirm){showAlert(alertEl,'error','Passwords do not match.');return;}
+  const res=await api(API.auth,'reset_password','POST',{token,password:pw,confirm});
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  showAlert(alertEl,'success',res.message);
+  setTimeout(()=>{closeModal('modal-forgot');nav('page-login');},1800);
+}
+
+// ============================================================
+// STUDENT APP
+// ============================================================
+function loadStudentApp(){
+  nav('page-student');
+  document.getElementById('s-sb-name').textContent=`${currentUser.first_name} ${currentUser.last_name}`;
+  document.getElementById('s-sb-reg').textContent=currentUser.reg_number;
+  document.getElementById('s-tb-name').textContent=currentUser.first_name;
+  sTab('dashboard');
+}
+function sTab(tab){
+  ['dashboard','sessions','timetable','history','profile'].forEach(t=>{ document.getElementById('s-pane-'+t).style.display=t===tab?'block':'none'; });
+  document.querySelectorAll('#page-student .nav-item').forEach((el,i)=>{ el.classList.toggle('active',['dashboard','sessions','timetable','history','profile'][i]===tab); });
+  document.getElementById('s-tb-title').textContent={dashboard:'Dashboard',sessions:'Active Sessions',timetable:'Timetable',history:'My Attendance',profile:'Profile'}[tab];
+  if(tab==='dashboard') loadStudentDash();
+  if(tab==='sessions')  loadStudentSessions();
+  if(tab==='timetable') loadStudentTimetable();
+  if(tab==='history')   loadStudentHistory();
+  if(tab==='profile')   loadStudentProfile();
+  closeSidebar();
+}
+
+async function loadStudentDash(){
+  const el=document.getElementById('s-pane-dashboard');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div>Loading dashboard...</div>';
+  const [statsRes,sessRes]=await Promise.all([GET(API.attendance,'student_stats'),GET(API.sessions,'active')]);
+  if(statsRes.status!=='ok'){el.innerHTML=errHTML(statsRes.message);return;}
+  const s=statsRes.data;
+  const active=sessRes.status==='ok'?sessRes.data:[];
+  const badge=document.getElementById('s-active-badge');
+  if(active.length>0){badge.textContent=active.length;badge.style.display='';}else badge.style.display='none';
+  el.innerHTML=`
+    <div class="sg">
+      <div class="sc green"><div class="st">📚</div><div class="sl">Sessions Attended</div><div class="sv">${s.attended}</div><div class="ss">out of ${s.total} total</div></div>
+      <div class="sc gold"><div class="st">📈</div><div class="sl">Attendance Rate</div><div class="sv">${s.rate}%</div><div class="ss">${s.rate>=75?'✅ Good standing':'⚠️ Below 75% threshold'}</div></div>
+      <div class="sc red"><div class="st">🔴</div><div class="sl">Live Sessions</div><div class="sv">${s.active}</div><div class="ss">${s.active>0?'Mark now':'None right now'}</div></div>
+      <div class="sc blue"><div class="st">🗓️</div><div class="sl">Total Sessions</div><div class="sv">${s.total}</div><div class="ss">recorded this term</div></div>
+    </div>
+    <div class="g2 mb-3">
+      <div class="card">
+        <div class="card-title">Attendance Rate <span class="badge badge-ku">KU Min: 75%</span></div>
+        <div class="rate-ring">
+          <svg class="ring-svg" width="90" height="90" viewBox="0 0 90 90">
+            <circle class="ring-bg" cx="45" cy="45" r="38"/>
+            <circle class="ring-fill" cx="45" cy="45" r="38" stroke-dasharray="238.76" stroke-dashoffset="${238.76-(238.76*s.rate/100)}" style="stroke:${s.rate>=75?'var(--ku-green)':'var(--red)'}"/>
+          </svg>
+          <div class="ring-txt">
+            <div class="ring-pct" style="color:${s.rate>=75?'var(--ku-green)':'var(--red)'}">${s.rate}%</div>
+            <div class="ring-sub">${s.attended}/${s.total} sessions</div>
+            <div class="mt-1"><span class="badge ${s.rate>=75?'badge-green':'badge-red'}">${s.rate>=75?'Good Standing':'At Risk'}</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Active Sessions ${active.length>0?'<span class="badge badge-red">'+active.length+' live</span>':''}</div>
+        ${active.length===0
+          ?'<div class="empty" style="padding:1.5rem"><div class="empty-icon" style="width:48px;height:48px;font-size:1.2rem">📭</div><p>No active sessions right now</p></div>'
+          :active.slice(0,3).map(x=>`<div class="sess-card active-s mb-1" style="padding:.9rem"><div class="sess-info"><h3>${x.unit_name}</h3><div class="sess-meta"><span>👤 ${x.lecturer_name}</span></div></div><button class="btn btn-primary btn-sm" onclick="openMarkModal(${x.id},'${esc(x.unit_name)}')">Mark</button></div>`).join('')}
+      </div>
+    </div>
+    ${s.by_unit.length>0?`
+    <div class="g2">
+      <div class="card"><div class="card-title">Attendance by Unit</div><div class="chart-wrap"><canvas id="chart-by-unit" height="220"></canvas></div></div>
+      <div class="card"><div class="card-title">Weekly Trend</div><div class="chart-wrap"><canvas id="chart-by-week" height="220"></canvas></div></div>
+    </div>`:''}`;
+  if(s.by_unit.length>0){
+    drawBar('chart-by-unit',s.by_unit.map(u=>u.unit_code),s.by_unit.map(u=>parseInt(u.count)),'#006747');
+    drawLine('chart-by-week',s.by_week.map(w=>{const d=new Date(w.week_start);return d.toLocaleDateString('en-KE',{day:'numeric',month:'short'});}),s.by_week.map(w=>parseInt(w.count)),'#C8992A');
+  }
+}
+
+async function loadStudentTimetable(){
+  const el=document.getElementById('s-pane-timetable');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div>Loading timetable...</div>';
+  const res=await fetch('api/admin.php?action=timetable',{credentials:'same-origin'}).then(r=>r.json()).catch(()=>({status:'error'}));
+  const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  let html='<div><h2 style="margin-bottom:1rem;font-family:var(--fd)">KU Class Timetable</h2>';
+  if(res.status==='ok'&&res.data.length>0){
+    days.forEach(day=>{
+      const entries=res.data.filter(t=>t.day_of_week===day);
+      if(!entries.length) return;
+      html+=`<div style="margin-bottom:1.5rem"><h3 style="font-size:.8rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:.75rem">${day}</h3><div class="tt-grid">`;
+      entries.forEach(t=>{ html+=`<div class="tt-card"><div class="tt-day">${t.start_time.substring(0,5)} — ${t.end_time.substring(0,5)}</div><div class="tt-unit">${t.unit_name}</div><div class="tt-meta"><span>📘 ${t.unit_code}</span><span>👤 ${t.lecturer_name}</span><span>📍 ${t.room}</span></div></div>`; });
+      html+='</div></div>';
+    });
+  } else html+='<div class="empty"><div class="empty-icon">📅</div><h3>Timetable not available</h3><p>The KU timetable will appear here once set up by the Registrar.</p></div>';
+  html+='</div>';
+  el.innerHTML=html;
+}
+
+async function loadStudentSessions(){
+  const el=document.getElementById('s-pane-sessions');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div>Fetching active sessions...</div>';
+  const res=await GET(API.sessions,'active');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  if(!res.data.length){el.innerHTML='<div class="empty"><div class="empty-icon">📭</div><h3>No active sessions</h3><p>When a lecturer starts a class it will appear here.</p></div>';return;}
+  el.innerHTML=`<div class="sess-list">${res.data.map(s=>{const mins=Math.ceil(s.seconds_remaining/60);return `<div class="sess-card active-s"><div class="sess-info"><h3>${s.unit_name} <span class="badge badge-ku">${s.unit_code}</span></h3><div class="sess-meta"><span>👤 ${s.lecturer_name}</span><span>⏰ ${s.is_expired?'Code expired':mins+'min remaining'}</span><span class="live-dot"></span></div></div><div class="sess-acts">${s.is_expired?'<span class="badge badge-red">Expired</span>':`<button class="btn btn-primary" onclick="openMarkModal(${s.id},'${esc(s.unit_name)}')">Mark Attendance</button>`}</div></div>`;}).join('')}</div>`;
+}
+
+async function loadStudentHistory(){
+  const el=document.getElementById('s-pane-history');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.attendance,'my_history');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  if(!res.data.length){el.innerHTML='<div class="empty"><div class="empty-icon">📅</div><h3>No records yet</h3><p>Your attendance history will appear here.</p></div>';return;}
+  el.innerHTML=`<div class="card"><div class="card-title">Attendance History <span class="badge badge-ku">${res.data.length} records</span></div><div class="tw"><table><thead><tr><th>Unit</th><th>Lecturer</th><th>Date</th><th>Time</th><th>Method</th></tr></thead><tbody>${res.data.map(r=>{const d=new Date(r.marked_at);return `<tr><td><strong>${r.unit_name}</strong><br><span class="text-muted">${r.unit_code}</span></td><td>${r.lecturer_name}</td><td>${d.toLocaleDateString('en-KE',{day:'numeric',month:'short',year:'numeric'})}</td><td>${d.toLocaleTimeString('en-KE',{hour:'2-digit',minute:'2-digit'})}</td><td><span class="badge ${r.method==='qr'?'badge-ku':'badge-green'}">${r.method.toUpperCase()}</span></td></tr>`;}).join('')}</tbody></table></div></div>`;
+}
+
+function loadStudentProfile(){
+  const el=document.getElementById('s-pane-profile');
+  const u=currentUser;
+  el.innerHTML=`<div class="card" style="max-width:480px"><div class="card-title">My KU Profile</div>
+    <div style="display:flex;align-items:center;gap:1rem;padding:.75rem 0 1.25rem;border-bottom:1px solid var(--border);margin-bottom:1.25rem">
+      <div style="width:56px;height:56px;border-radius:50%;background:var(--ku-green);display:flex;align-items:center;justify-content:center;font-family:var(--fd);font-size:1.4rem;font-weight:700;color:#fff;flex-shrink:0">${(u.first_name||'?')[0]}</div>
+      <div><div style="font-weight:700;font-size:1.05rem">${u.first_name} ${u.last_name}</div><div style="font-size:.8rem;color:var(--muted)">${u.reg_number}</div></div>
+    </div>
+    <div class="fg"><label>Full Name</label><input class="fc" value="${u.first_name} ${u.last_name}" readonly/></div>
+    <div class="fg"><label>Registration Number</label><input class="fc" value="${u.reg_number}" readonly/></div>
+    <div class="fg"><label>KU Email</label><input class="fc" value="${u.email}" readonly/></div>
+    <div class="fg"><label>Programme</label><input class="fc" value="${u.course}" readonly/></div>
+    <div class="fg"><label>Year of Study</label><input class="fc" value="Year ${u.year_of_study}" readonly/></div>
+  </div>`;
+}
+
+// ============================================================
+// MARK ATTENDANCE
+// ============================================================
+function openMarkModal(sessionId,unitName){
+  markId=sessionId;
+  document.getElementById('mark-unit-label').textContent=unitName;
+  document.getElementById('mark-alert').innerHTML='';
+  markTab('code'); buildCodeInputs(); openModal('modal-mark');
+}
+function buildCodeInputs(){
+  const wrap=document.getElementById('code-inputs'); wrap.innerHTML='';
+  for(let i=0;i<6;i++){
+    const inp=document.createElement('input');
+    inp.className='code-char'; inp.maxLength=1; inp.type='text';
+    inp.addEventListener('input',e=>{e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'');if(e.target.value&&i<5) wrap.children[i+1].focus();});
+    inp.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.target.value&&i>0) wrap.children[i-1].focus();});
+    wrap.appendChild(inp);
+  }
+}
+function getCode(){ return Array.from(document.getElementById('code-inputs').children).map(c=>c.value).join(''); }
+function markTab(t){
+  ['code','qr'].forEach((x,i)=>{document.getElementById('mark-pane-'+x).classList.toggle('active',x===t);document.querySelectorAll('#modal-mark .tab')[i].classList.toggle('active',x===t);});
+}
+async function submitCode(){
+  const code=getCode(); const alertEl=document.getElementById('mark-alert');
+  if(code.length<6){showAlert(alertEl,'error','Please enter the full 6-character code.');return;}
+  const res=await api(API.attendance,'mark','POST',{session_id:markId,code,method:'code'});
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-mark'); document.getElementById('success-msg').textContent=res.message; openModal('modal-success'); loadStudentDash();
+}
+async function submitQR(){
+  const alertEl=document.getElementById('mark-alert');
+  const res=await api(API.attendance,'mark','POST',{session_id:markId,code:'',method:'qr'});
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-mark'); document.getElementById('success-msg').textContent=res.message; openModal('modal-success'); loadStudentDash();
+}
+
+// ============================================================
+// LECTURER APP
+// ============================================================
+function loadLecturerApp(){ nav('page-lecturer'); document.getElementById('l-sb-name').textContent=currentUser.full_name; document.getElementById('l-sb-dept').textContent=currentUser.department||'Lecturer'; lTab('dashboard'); }
+function lTab(tab){
+  ['dashboard','timetable','sessions','reports'].forEach(t=>{ document.getElementById('l-pane-'+t).style.display=t===tab?'block':'none'; });
+  document.querySelectorAll('#page-lecturer .nav-item').forEach((el,i)=>{ el.classList.toggle('active',['dashboard','timetable','sessions','reports'][i]===tab); });
+  document.getElementById('l-tb-title').textContent={dashboard:'Dashboard',timetable:'My Timetable',sessions:'All Sessions',reports:'Reports'}[tab];
+  if(tab==='dashboard') loadLecturerDash();
+  if(tab==='timetable') loadLecturerTimetable();
+  if(tab==='sessions')  loadLecturerSessions();
+  if(tab==='reports')   loadLecturerReports();
+  closeSidebar();
+}
+
+async function loadLecturerDash(){
+  const el=document.getElementById('l-pane-dashboard');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div>Loading...</div>';
+  const [statsRes,ttRes]=await Promise.all([GET(API.attendance,'lecturer_stats'),GET(API.sessions,'my_timetable')]);
+  if(statsRes.status!=='ok'){el.innerHTML=errHTML(statsRes.message);return;}
+  const s=statsRes.data; const tt=ttRes.data||[]; const todayTT=tt.filter(x=>x.is_today);
+  el.innerHTML=`
+    <div class="sg">
+      <div class="sc green"><div class="st">📋</div><div class="sl">Total Sessions</div><div class="sv">${s.total_sessions}</div></div>
+      <div class="sc red"><div class="st">🟢</div><div class="sl">Active Now</div><div class="sv">${s.active_sessions}</div></div>
+      <div class="sc gold"><div class="st">👥</div><div class="sl">Total Attendances</div><div class="sv">${s.total_attendance}</div></div>
+    </div>
+    ${todayTT.length>0?`<div class="card mb-3"><div class="card-title">Today's Classes <span class="badge badge-ku">${new Date().toLocaleDateString('en-KE',{weekday:'long'})}</span></div><div class="tt-grid">${todayTT.map(t=>{const isA=t.today_session_status==='active',isE=t.today_session_status==='ended';return `<div class="tt-card today ${isE?'ended':''}"><div class="tt-day">${t.start_time.substring(0,5)} — ${t.end_time.substring(0,5)}</div><div class="tt-unit">${t.unit_name}</div><div class="tt-meta"><span>📘 ${t.unit_code}</span><span>📍 ${t.room}</span></div><div class="tt-acts">${isA?`<button class="btn btn-primary btn-sm" onclick="openManage(${t.today_session_id})">Manage</button><span class="badge badge-green"><span class="live-dot"></span> Live</span>`:isE?'<span class="badge badge-gray">Session Ended</span>':`<button class="btn btn-success btn-sm" onclick="openStartFromTT(${t.id},'${esc(t.unit_name)}','${t.unit_code} — ${t.room}')">▶ Start Session</button>`}</div></div>`;}).join('')}</div></div>`:''}
+    <div class="card mb-3"><div class="card-title">Active Sessions <button class="btn btn-primary btn-sm" onclick="openModal('modal-create')">+ New Session</button></div>${s.active_sessions===0?'<div class="empty" style="padding:2rem"><div class="empty-icon">📭</div><h3>No active sessions</h3><p>Start one from your timetable or click "New Session".</p></div>':'<div id="l-active-list"><div class="loading-ov"><div class="spinner"></div></div></div>'}</div>
+    ${s.per_session.length>0?`<div class="g2"><div class="card"><div class="card-title">Attendance per Session</div><div class="chart-wrap"><canvas id="l-chart-s" height="220"></canvas></div></div><div class="card"><div class="card-title">Daily Attendance (14 days)</div><div class="chart-wrap"><canvas id="l-chart-d" height="220"></canvas></div></div></div>`:''}`;
+  if(s.active_sessions>0){
+    const sessRes=await GET(API.sessions,'my_sessions');
+    const active=(sessRes.data||[]).filter(x=>x.status==='active');
+    const listEl=document.getElementById('l-active-list');
+    if(listEl) listEl.innerHTML=`<div class="sess-list">${active.map(x=>`<div class="sess-card active-s"><div class="sess-info"><h3>${x.unit_name} <span class="badge badge-ku">${x.unit_code}</span></h3><div class="sess-meta"><span class="live-dot"></span><span>${x.attendee_count} present</span><span>${x.is_expired?'Code expired':x.seconds_remaining+'s remaining'}</span></div></div><div class="sess-acts"><button class="btn btn-primary btn-sm" onclick="openManage(${x.id})">Manage</button></div></div>`).join('')}</div>`;
+  }
+  if(s.per_session.length>0){
+    drawBar('l-chart-s',s.per_session.map(p=>p.unit_code+' '+new Date(p.session_date).toLocaleDateString('en-KE',{day:'numeric',month:'short'})),s.per_session.map(p=>parseInt(p.count)),'#006747');
+    drawLine('l-chart-d',s.daily.map(d=>new Date(d.day).toLocaleDateString('en-KE',{day:'numeric',month:'short'})),s.daily.map(d=>parseInt(d.count)),'#C8992A');
+  }
+}
+
+async function loadLecturerTimetable(){
+  const el=document.getElementById('l-pane-timetable');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.sessions,'my_timetable');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  let html=`<div><div class="flex aic jcb mb-3"><h2 style="font-family:var(--fd)">My Timetable</h2><button class="btn btn-primary btn-sm" onclick="openModal('modal-create')">+ Manual Session</button></div>`;
+  if(!res.data.length) html+='<div class="empty"><div class="empty-icon">📅</div><h3>No timetable entries</h3><p>Contact the KU Registrar to have your classes added.</p></div>';
+  else days.forEach(day=>{
+    const entries=res.data.filter(t=>t.day_of_week===day); if(!entries.length) return;
+    const isToday=day===new Date().toLocaleDateString('en-US',{weekday:'long'});
+    html+=`<div style="margin-bottom:1.5rem"><h3 style="font-size:.8rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:.75rem">${day}${isToday?' <span class="badge badge-green">Today</span>':''}</h3><div class="tt-grid">`;
+    entries.forEach(t=>{const isA=t.today_session_status==='active',isE=t.today_session_status==='ended';html+=`<div class="tt-card ${t.is_today?'today':''} ${isE?'ended':''}"><div class="tt-day">${t.start_time.substring(0,5)} — ${t.end_time.substring(0,5)}</div><div class="tt-unit">${t.unit_name}</div><div class="tt-meta"><span>📘 ${t.unit_code}</span><span>📍 ${t.room}</span></div><div class="tt-acts">${t.is_today?(isA?`<button class="btn btn-primary btn-sm" onclick="openManage(${t.today_session_id})">Manage</button><span class="badge badge-green"><span class="live-dot"></span> Live</span>`:isE?'<span class="badge badge-gray">Ended Today</span>':`<button class="btn btn-success btn-sm" onclick="openStartFromTT(${t.id},'${esc(t.unit_name)}','${t.unit_code} — ${t.room}')">▶ Start</button>`):'<span class="badge badge-gray">Upcoming</span>'}</div></div>`;});
+    html+='</div></div>';
+  });
+  html+='</div>'; el.innerHTML=html;
+}
+
+async function loadLecturerSessions(){
+  const el=document.getElementById('l-pane-sessions');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.sessions,'my_sessions');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  if(!res.data.length){el.innerHTML='<div class="empty"><div class="empty-icon">📋</div><h3>No sessions yet</h3><p>Create your first session from the timetable.</p></div>';return;}
+  el.innerHTML=`<div class="card"><div class="card-title">All Sessions <span class="badge badge-ku">${res.data.length}</span></div><div class="tw"><table><thead><tr><th>Unit</th><th>Venue</th><th>Date</th><th>Status</th><th>Present</th><th>Action</th></tr></thead><tbody>${res.data.map(s=>{const d=new Date(s.created_at);return `<tr><td><strong>${s.unit_name}</strong><br><span class="text-muted">${s.unit_code}</span></td><td>${s.room}</td><td>${d.toLocaleDateString('en-KE',{day:'numeric',month:'short',year:'numeric'})}</td><td><span class="badge ${s.status==='active'?'badge-green':'badge-gray'}">${s.status}</span></td><td><strong>${s.attendee_count}</strong></td><td>${s.status==='active'?`<button class="btn btn-primary btn-sm" onclick="openManage(${s.id})">Manage</button>`:`<button class="btn btn-ghost btn-sm" onclick="openReport(${s.id})">Report</button>`}</td></tr>`;}).join('')}</tbody></table></div></div>`;
+}
+
+async function loadLecturerReports(){
+  const el=document.getElementById('l-pane-reports');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.sessions,'my_sessions');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  el.innerHTML=`<div><div class="card mb-3"><div class="card-title">Select Session</div><select class="fc" id="report-sel" style="max-width:480px" onchange="loadReport(this.value)"><option value="">-- Choose a session --</option>${res.data.map(s=>`<option value="${s.id}">${s.unit_name} (${s.unit_code}) — ${new Date(s.created_at).toLocaleDateString('en-KE')}</option>`).join('')}</select></div><div id="report-body"></div></div>`;
+}
+
+async function loadReport(id){
+  if(!id) return;
+  const el=document.getElementById('report-body');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.attendance,'session_report',`&id=${id}`);
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  const {session:sess,attendees}=res.data;
+  const d=new Date(sess.created_at);
+  el.innerHTML=`<div class="alert alert-info"><strong>${sess.unit_name} (${sess.unit_code})</strong> | ${d.toLocaleDateString('en-KE',{weekday:'long',day:'numeric',month:'long',year:'numeric'})} | 📍 ${sess.room} | <strong>${sess.status}</strong></div>
+    <div class="sg mb-3"><div class="sc green"><div class="sl">Total Present</div><div class="sv">${attendees.length}</div></div><div class="sc gold"><div class="sl">Duration</div><div class="sv">${sess.expiry_seconds/60}min</div></div></div>
+    <div class="card"><div class="card-title">KU Attendance Register</div>${!attendees.length?'<div class="empty" style="padding:2rem"><h3>No students attended.</h3></div>':`<div class="tw"><table><thead><tr><th>#</th><th>Name</th><th>Reg. No.</th><th>Programme</th><th>Year</th><th>Method</th><th>Time</th></tr></thead><tbody>${attendees.map((a,i)=>`<tr><td>${i+1}</td><td><strong>${a.first_name} ${a.last_name}</strong></td><td>${a.reg_number}</td><td>${a.course}</td><td>Year ${a.year_of_study}</td><td><span class="badge ${a.method==='qr'?'badge-ku':'badge-green'}">${a.method.toUpperCase()}</span></td><td>${new Date(a.marked_at).toLocaleTimeString('en-KE',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</td></tr>`).join('')}</tbody></table></div>`}</div>`;
+}
+
+function openReport(id){ lTab('reports'); setTimeout(()=>{ document.getElementById('report-sel').value=id; loadReport(id); },100); }
+
+// ============================================================
+// CREATE / START SESSIONS
+// ============================================================
+async function createSession(){
+  const btn=document.getElementById('create-btn'); const alertEl=document.getElementById('create-alert');
+  const roomSel=document.getElementById('c-room').value;
+  const room=roomSel==='Other'?(document.getElementById('c-room-other').value.trim()||'Other'):roomSel;
+  const payload={unit_name:document.getElementById('c-unit').value.trim(),unit_code:document.getElementById('c-code').value.trim().toUpperCase(),room,code_type:document.getElementById('c-type').value,expiry_seconds:parseInt(document.getElementById('c-expiry').value)};
+  if(!payload.unit_name||!payload.unit_code||!payload.room){showAlert(alertEl,'error','All fields are required.');return;}
+  btn.disabled=true; btn.textContent='Creating...';
+  const res=await api(API.sessions,'create','POST',payload);
+  btn.disabled=false; btn.textContent='Start Session';
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  alertEl.innerHTML=''; closeModal('modal-create'); loadLecturerDash(); openManage(res.data.id);
+}
+
+function openStartFromTT(ttId,unitName,meta){ currentTTId=ttId; document.getElementById('stt-title').textContent='Start: '+unitName; document.getElementById('stt-meta').textContent=meta; document.getElementById('stt-alert').innerHTML=''; openModal('modal-start-tt'); }
+
+async function startFromTimetable(){
+  const btn=document.getElementById('stt-btn'); const alertEl=document.getElementById('stt-alert');
+  btn.disabled=true; btn.textContent='Starting...';
+  const res=await api(API.sessions,'start_from_tt','POST',{timetable_id:currentTTId,code_type:document.getElementById('stt-type').value,expiry_seconds:parseInt(document.getElementById('stt-expiry').value)});
+  btn.disabled=false; btn.textContent='Start Session';
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-start-tt'); openManage(res.data.id); loadLecturerDash();
+}
+
+// ============================================================
+// MANAGE SESSION
+// ============================================================
+async function openManage(id){
+  manageId=id;
+  const res=await GET(API.sessions,'session_detail',`&id=${id}`);
+  if(res.status!=='ok') return;
+  manageData=res.data;
+  const sess=res.data.session;
+  document.getElementById('manage-title').textContent=sess.unit_name;
+  document.getElementById('manage-meta').textContent=sess.unit_code+' — '+sess.room;
+  document.getElementById('manage-code-display').textContent=sess.attend_code;
+  manageTab('code'); updateManageStudents(res.data.attendees);
+  renderQR(sess.attend_code,sess.code_type); startManageTimer(sess);
+  openModal('modal-manage'); clearInterval(liveInt);
+  liveInt=setInterval(refreshManageLive,3000);
+}
+async function refreshManageLive(){
+  if(!manageId) return;
+  const res=await GET(API.sessions,'session_detail',`&id=${manageId}`);
+  if(res.status!=='ok') return;
+  updateManageStudents(res.data.attendees);
+  if(res.data.session.status==='ended'){clearInterval(liveInt);closeModal('modal-manage');}
+}
+function updateManageStudents(attendees){
+  const tbody=document.getElementById('manage-tbody'); const empty=document.getElementById('manage-empty');
+  document.getElementById('manage-count').textContent=attendees.length+' present';
+  if(!attendees.length){tbody.innerHTML='';empty.style.display='';return;}
+  empty.style.display='none';
+  tbody.innerHTML=attendees.map(a=>`<tr><td><strong>${a.first_name} ${a.last_name}</strong></td><td>${a.reg_number}</td><td><span class="badge ${a.method==='qr'?'badge-ku':'badge-green'}">${a.method.toUpperCase()}</span></td><td>${new Date(a.marked_at).toLocaleTimeString('en-KE',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</td></tr>`).join('');
+}
+function startManageTimer(sess){
+  clearInterval(timerInt);
+  const fill=document.getElementById('manage-timer-fill'),label=document.getElementById('manage-timer-label'),pctEl=document.getElementById('manage-timer-pct');
+  function tick(){
+    const elapsed=(Date.now()/1000)-(new Date(sess.code_generated_at).getTime()/1000);
+    const remain=Math.max(0,sess.expiry_seconds-elapsed); const pct=Math.max(0,(remain/sess.expiry_seconds)*100);
+    fill.style.width=pct+'%'; fill.className='timer-fill'+(pct<20?' crit':pct<40?' warn':'');
+    label.textContent=remain>0?`Expires in ${Math.ceil(remain)}s`:'Code expired — regenerate';
+    pctEl.textContent=Math.round(pct)+'%';
+  }
+  tick(); timerInt=setInterval(tick,1000);
+}
+function renderQR(code,type){
+  const area=document.getElementById('manage-qr-area');
+  if(type==='code'){area.innerHTML='';return;}
+  let seed=code.split('').reduce((a,c)=>a+c.charCodeAt(0),0);
+  function rand(){seed=(seed*1664525+1013904223)>>>0;return seed/0xffffffff;}
+  const N=13,cells=Array.from({length:N*N},(_,i)=>{const r=Math.floor(i/N),c=i%N;if((r<3&&c<3)||(r<3&&c>=N-3)||(r>=N-3&&c<3)) return 1;return rand()>0.45?1:0;});
+  const sz=Math.min(160,window.innerWidth-100),cell=Math.floor((sz-16)/N);
+  area.innerHTML=`<div class="qr-outer"><div style="display:grid;grid-template-columns:repeat(${N},${cell}px);gap:1.5px">${cells.map(v=>`<div style="width:${cell}px;height:${cell}px;background:${v?'var(--ku-dark)':'#fff'};border-radius:1px"></div>`).join('')}</div><p style="font-size:.72rem;color:var(--muted);margin-top:.5rem">QR — ${code}</p></div>`;
+}
+function manageTab(t){
+  ['code','students'].forEach((x,i)=>{document.getElementById('manage-pane-'+x).classList.toggle('active',x===t);document.querySelectorAll('#modal-manage .tab')[i].classList.toggle('active',x===t);});
+}
+async function regenCode(){
+  const res=await fetch(`${API.sessions}?action=regenerate&id=${manageId}`,{method:'POST',credentials:'same-origin'}).then(r=>r.json());
+  if(res.status!=='ok') return;
+  document.getElementById('manage-code-display').textContent=res.data.code;
+  const sess={...manageData.session,attend_code:res.data.code,code_generated_at:res.data.code_generated_at};
+  renderQR(res.data.code,sess.code_type); startManageTimer(sess);
+}
+async function endSession(){
+  if(!confirm('End this session?')) return;
+  const res=await fetch(`${API.sessions}?action=end&id=${manageId}`,{method:'POST',credentials:'same-origin'}).then(r=>r.json());
+  if(res.status!=='ok') return;
+  clearInterval(timerInt); clearInterval(liveInt); closeModal('modal-manage');
+  if(currentRole==='lecturer') loadLecturerDash();
+}
+function closeManage(){clearInterval(liveInt);closeModal('modal-manage');}
+
+// ============================================================
+// ADMIN APP
+// ============================================================
+function loadAdminApp(){ nav('page-admin'); document.getElementById('a-sb-name').textContent=currentUser.full_name; aTab('dashboard'); }
+function aTab(tab){
+  ['dashboard','lecturers','students','units','timetable','sessions'].forEach(t=>{ document.getElementById('a-pane-'+t).style.display=t===tab?'block':'none'; });
+  document.querySelectorAll('#page-admin .nav-item').forEach((el,i)=>{ el.classList.toggle('active',['dashboard','lecturers','students','units','timetable','sessions'][i]===tab); });
+  document.getElementById('a-tb-title').textContent={dashboard:'Dashboard',lecturers:'Manage Lecturers',students:'Manage Students',units:'Course Units',timetable:'Timetable',sessions:'All Sessions'}[tab];
+  if(tab==='dashboard') loadAdminDash();
+  if(tab==='lecturers') loadAdminLecturers();
+  if(tab==='students')  loadAdminStudents();
+  if(tab==='units')     loadAdminUnits();
+  if(tab==='timetable') loadAdminTimetable();
+  if(tab==='sessions')  loadAdminSessions();
+  closeSidebar();
+}
+
+async function loadAdminDash(){
+  const el=document.getElementById('a-pane-dashboard');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div>Loading...</div>';
+  const res=await GET(API.admin,'stats');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  const s=res.data;
+  const pb=document.getElementById('a-pend-badge');
+  if(s.pending_lecturers>0){pb.textContent=s.pending_lecturers;pb.style.display='';}else pb.style.display='none';
+  el.innerHTML=`
+    ${s.pending_lecturers>0?`<div class="pend-banner"><span>⚠️ <strong>${s.pending_lecturers} lecturer(s)</strong> pending approval</span><button class="btn btn-amber btn-sm" onclick="aTab('lecturers')">Review Now</button></div>`:''}
+    <div class="g4">
+      <div class="sc green"><div class="st">👩‍🎓</div><div class="sl">Students</div><div class="sv">${s.total_students}</div></div>
+      <div class="sc gold"><div class="st">👨‍🏫</div><div class="sl">Lecturers</div><div class="sv">${s.total_lecturers}</div></div>
+      <div class="sc blue"><div class="st">📋</div><div class="sl">Sessions</div><div class="sv">${s.total_sessions}</div></div>
+      <div class="sc red"><div class="st">✅</div><div class="sl">Attendances</div><div class="sv">${s.total_attendance}</div></div>
+    </div>
+    <div class="g2 mb-3">
+      <div class="sc amber"><div class="sl">Pending Approvals</div><div class="sv">${s.pending_lecturers}</div><div class="ss">Lecturer accounts awaiting review</div></div>
+      <div class="sc purple"><div class="sl">Active Sessions</div><div class="sv">${s.active_sessions}</div><div class="ss">Currently running on campus</div></div>
+    </div>
+    <div class="g2">
+      <div class="card"><div class="card-title">Recent Sessions</div><div class="tw"><table><thead><tr><th>Unit</th><th>Lecturer</th><th>Status</th><th>Present</th></tr></thead><tbody>${(s.recent_sessions||[]).map(x=>`<tr><td><strong>${x.unit_name}</strong><br><span class="text-muted">${x.unit_code}</span></td><td>${x.lecturer_name}</td><td><span class="badge ${x.status==='active'?'badge-green':'badge-gray'}">${x.status}</span></td><td>${x.attendee_count}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="card"><div class="card-title">Attendance This Week</div><div class="chart-wrap"><canvas id="a-chart-d" height="200"></canvas></div></div>
+    </div>`;
+  if(s.daily_attendance?.length) drawBar('a-chart-d',s.daily_attendance.map(d=>new Date(d.day).toLocaleDateString('en-KE',{day:'numeric',month:'short'})),s.daily_attendance.map(d=>parseInt(d.count)),'#006747');
+}
+
+async function loadAdminLecturers(){
+  const el=document.getElementById('a-pane-lecturers');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.admin,'lecturers');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  const pending=res.data.filter(x=>x.status==='pending');
+  el.innerHTML=`${pending.length?`<div class="pend-banner"><span>⚠️ ${pending.length} lecturer(s) awaiting approval</span></div>`:''}
+    <div class="card"><div class="card-title">All Lecturers <span class="badge badge-ku">${res.data.length}</span><button class="btn btn-primary btn-sm" onclick="openModal('modal-add-lecturer')">+ Add Lecturer</button></div>
+    <div class="tw"><table><thead><tr><th>Name</th><th>Email</th><th>Department</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead><tbody>${res.data.map(l=>`<tr><td><strong>${l.full_name}</strong></td><td>${l.email}</td><td>${l.department||'—'}</td><td><span class="badge ${l.status==='approved'?'badge-green':l.status==='pending'?'badge-amber':'badge-red'}">${l.status}</span></td><td>${new Date(l.created_at).toLocaleDateString('en-KE')}</td><td><div class="act-row">${l.status==='pending'?`<button class="btn btn-success btn-sm" onclick="quickApprove(${l.id},'approved')">Approve</button>`:''}${l.status==='approved'?`<button class="btn btn-ghost btn-sm" onclick="quickApprove(${l.id},'suspended')">Suspend</button>`:''}${l.status==='suspended'?`<button class="btn btn-success btn-sm" onclick="quickApprove(${l.id},'approved')">Restore</button>`:''}
+    <button class="btn btn-outline btn-sm" onclick="openEditLecturer(${JSON.stringify(l).replace(/"/g,'&quot;')})">Edit</button>
+    <button class="btn btn-ghost btn-sm" onclick="openResetPw(${l.id},'lecturer','${esc(l.full_name)}')">Reset PW</button>
+    <button class="btn btn-danger btn-sm" onclick="deleteLecturer(${l.id})">Del</button></div></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+async function quickApprove(id,status){ const res=await api(API.admin,'approve_lecturer','POST',{id,status}); if(res.status==='ok') loadAdminLecturers(); else alert(res.message); }
+function openEditLecturer(l){
+  if(typeof l==='string') l=JSON.parse(l);
+  ['id','name','email','dept','phone'].forEach(k=>document.getElementById('el-'+k).value=l[k==='id'?'id':k==='name'?'full_name':k==='dept'?'department':k]||'');
+  document.getElementById('el-id').value=l.id;
+  document.getElementById('el-status').value=l.status;
+  document.getElementById('el-alert').innerHTML=''; openModal('modal-edit-lecturer');
+}
+async function saveEditLecturer(){
+  const alertEl=document.getElementById('el-alert');
+  const payload={id:parseInt(document.getElementById('el-id').value),full_name:document.getElementById('el-name').value,email:document.getElementById('el-email').value,department:document.getElementById('el-dept').value,phone:document.getElementById('el-phone').value,status:document.getElementById('el-status').value};
+  const res=await api(API.admin,'edit_lecturer','POST',payload);
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-edit-lecturer'); loadAdminLecturers();
+}
+async function deleteLecturer(id){ if(!confirm('Delete this lecturer and all their sessions?')) return; const res=await api(API.admin,'delete_lecturer','POST',{id}); if(res.status==='ok') loadAdminLecturers(); }
+async function doAddLecturer(){
+  const alertEl=document.getElementById('al-alert');
+  const payload={full_name:document.getElementById('al-name').value.trim(),email:document.getElementById('al-email').value.trim(),department:document.getElementById('al-dept').value.trim(),phone:document.getElementById('al-phone').value.trim(),password:document.getElementById('al-pw').value||'lecturer123'};
+  if(!payload.full_name||!payload.email){showAlert(alertEl,'error','Name and email required.');return;}
+  const res=await api(API.admin,'add_lecturer','POST',payload);
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-add-lecturer'); loadAdminLecturers();
+}
+function openResetPw(id,type,name){ document.getElementById('rpw-id').value=id; document.getElementById('rpw-type').value=type; document.getElementById('rpw-name').textContent=name; document.getElementById('rpw-pw').value=''; document.getElementById('rpw-alert').innerHTML=''; openModal('modal-reset-pw'); }
+async function doResetPw(){
+  const alertEl=document.getElementById('rpw-alert');
+  const id=parseInt(document.getElementById('rpw-id').value),type=document.getElementById('rpw-type').value,pw=document.getElementById('rpw-pw').value;
+  if(!pw){showAlert(alertEl,'error','Enter a new password.');return;}
+  const res=await api(API.admin,type==='lecturer'?'reset_lecturer_pw':'reset_student_pw','POST',{id,password:pw});
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  showAlert(alertEl,'success',res.message); setTimeout(()=>closeModal('modal-reset-pw'),1500);
+}
+
+async function loadAdminStudents(){
+  const el=document.getElementById('a-pane-students');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.admin,'students');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  el.innerHTML=`<div class="card"><div class="card-title">All Students <span class="badge badge-ku">${res.data.length}</span></div><div class="tw"><table><thead><tr><th>Name</th><th>Reg. No.</th><th>Programme</th><th>Year</th><th>Status</th><th>Actions</th></tr></thead><tbody>${res.data.map(s=>`<tr><td><strong>${s.first_name} ${s.last_name}</strong><br><span class="text-muted">${s.email}</span></td><td>${s.reg_number}</td><td>${s.course}</td><td>Year ${s.year_of_study}</td><td><span class="badge ${s.status==='active'?'badge-green':'badge-red'}">${s.status}</span></td><td><div class="act-row">${s.status==='active'?`<button class="btn btn-ghost btn-sm" onclick="toggleStudent(${s.id},'suspended')">Suspend</button>`:`<button class="btn btn-success btn-sm" onclick="toggleStudent(${s.id},'active')">Restore</button>`}<button class="btn btn-ghost btn-sm" onclick="openResetPw(${s.id},'student','${esc(s.first_name+' '+s.last_name)}')">Reset PW</button><button class="btn btn-danger btn-sm" onclick="deleteStudent(${s.id})">Del</button></div></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+async function toggleStudent(id,status){ const res=await api(API.admin,'edit_student','POST',{id,status}); if(res.status==='ok') loadAdminStudents(); }
+async function deleteStudent(id){ if(!confirm('Delete this student?')) return; const res=await api(API.admin,'delete_student','POST',{id}); if(res.status==='ok') loadAdminStudents(); }
+
+async function loadAdminUnits(){
+  const el=document.getElementById('a-pane-units');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.admin,'units');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  el.innerHTML=`<div class="card"><div class="card-title">Course Units <span class="badge badge-ku">${res.data.length}</span><button class="btn btn-primary btn-sm" onclick="openUnitModal()">+ Add Unit</button></div><div class="tw"><table><thead><tr><th>Code</th><th>Unit Name</th><th>Programme</th><th>Year</th><th>Sem</th><th>Actions</th></tr></thead><tbody>${res.data.map(u=>`<tr><td><strong>${u.unit_code}</strong></td><td>${u.unit_name}</td><td>${u.course}</td><td>Year ${u.year_of_study}</td><td>${u.semester}</td><td><div class="act-row"><button class="btn btn-outline btn-sm" onclick="openUnitModal(${JSON.stringify(u).replace(/"/g,'&quot;')})">Edit</button><button class="btn btn-danger btn-sm" onclick="deleteUnit(${u.id})">Del</button></div></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+function openUnitModal(u){
+  if(u&&typeof u==='string') u=JSON.parse(u);
+  document.getElementById('unit-modal-title').textContent=u?'Edit Unit':'Add Unit';
+  document.getElementById('unit-id').value=u?u.id:'';
+  document.getElementById('unit-code').value=u?u.unit_code:'';
+  document.getElementById('unit-name').value=u?u.unit_name:'';
+  document.getElementById('unit-course').value=u?u.course:'BSc Computer Science';
+  document.getElementById('unit-yr').value=u?u.year_of_study:1;
+  document.getElementById('unit-sem').value=u?u.semester:1;
+  document.getElementById('unit-alert').innerHTML=''; openModal('modal-unit');
+}
+async function saveUnit(){
+  const alertEl=document.getElementById('unit-alert');
+  const id=document.getElementById('unit-id').value;
+  const payload={unit_code:document.getElementById('unit-code').value,unit_name:document.getElementById('unit-name').value,course:document.getElementById('unit-course').value,year_of_study:parseInt(document.getElementById('unit-yr').value),semester:parseInt(document.getElementById('unit-sem').value)};
+  if(id) payload.id=parseInt(id);
+  const res=await api(API.admin,id?'edit_unit':'add_unit','POST',payload);
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-unit'); loadAdminUnits();
+}
+async function deleteUnit(id){ if(!confirm('Delete this unit?')) return; const res=await api(API.admin,'delete_unit','POST',{id}); if(res.status==='ok') loadAdminUnits(); }
+
+async function loadAdminTimetable(){
+  const el=document.getElementById('a-pane-timetable');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const [ttRes,unitRes,lecRes]=await Promise.all([GET(API.admin,'timetable'),GET(API.admin,'units'),GET(API.admin,'lecturers')]);
+  if(ttRes.status!=='ok'){el.innerHTML=errHTML(ttRes.message);return;}
+  window._aUnits=unitRes.data||[]; window._aLecs=(lecRes.data||[]).filter(l=>l.status==='approved');
+  const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  let html=`<div><div class="flex aic jcb mb-3"><h2 style="font-family:var(--fd)">KU Timetable</h2><button class="btn btn-primary btn-sm" onclick="openTTModal()">+ Add Entry</button></div>`;
+  days.forEach(day=>{
+    const entries=ttRes.data.filter(t=>t.day_of_week===day); if(!entries.length) return;
+    html+=`<div class="card mb-3"><div class="card-title">${day}</div><div class="tw"><table><thead><tr><th>Time</th><th>Unit</th><th>Lecturer</th><th>Venue</th><th>Actions</th></tr></thead><tbody>${entries.map(t=>`<tr><td>${t.start_time.substring(0,5)} — ${t.end_time.substring(0,5)}</td><td><strong>${t.unit_name}</strong><br><span class="text-muted">${t.unit_code}</span></td><td>${t.lecturer_name}</td><td>📍 ${t.room}</td><td><div class="act-row"><button class="btn btn-outline btn-sm" onclick="openTTModal(${JSON.stringify(t).replace(/"/g,'&quot;')})">Edit</button><button class="btn btn-danger btn-sm" onclick="deleteTTEntry(${t.id})">Del</button></div></td></tr>`).join('')}</tbody></table></div></div>`;
+  });
+  if(!ttRes.data.length) html+='<div class="empty"><div class="empty-icon">📅</div><h3>No timetable entries</h3><p>Add your first entry to get started.</p></div>';
+  html+='</div>'; el.innerHTML=html;
+}
+function openTTModal(t){
+  if(t&&typeof t==='string') t=JSON.parse(t);
+  document.getElementById('tt-modal-title').textContent=t?'Edit Entry':'Add Timetable Entry';
+  document.getElementById('tt-id').value=t?t.id:'';
+  document.getElementById('tt-alert').innerHTML='';
+  document.getElementById('tt-unit').innerHTML=(window._aUnits||[]).map(u=>`<option value="${u.id}">${u.unit_code} — ${u.unit_name}</option>`).join('');
+  document.getElementById('tt-lecturer').innerHTML=(window._aLecs||[]).map(l=>`<option value="${l.id}">${l.full_name}</option>`).join('');
+  if(t){document.getElementById('tt-unit').value=t.unit_id;document.getElementById('tt-lecturer').value=t.lecturer_id;document.getElementById('tt-day').value=t.day_of_week;document.getElementById('tt-room').value=t.room;document.getElementById('tt-start').value=t.start_time.substring(0,5);document.getElementById('tt-end').value=t.end_time.substring(0,5);document.getElementById('tt-sem').value=t.semester;document.getElementById('tt-ay').value=t.academic_year;}
+  openModal('modal-tt');
+}
+async function saveTimetableEntry(){
+  const alertEl=document.getElementById('tt-alert'); const id=document.getElementById('tt-id').value;
+  const payload={unit_id:parseInt(document.getElementById('tt-unit').value),lecturer_id:parseInt(document.getElementById('tt-lecturer').value),day_of_week:document.getElementById('tt-day').value,start_time:document.getElementById('tt-start').value,end_time:document.getElementById('tt-end').value,room:document.getElementById('tt-room').value,semester:parseInt(document.getElementById('tt-sem').value),academic_year:document.getElementById('tt-ay').value};
+  if(id) payload.id=parseInt(id);
+  const res=await api(API.admin,id?'edit_timetable':'add_timetable','POST',payload);
+  if(res.status!=='ok'){showAlert(alertEl,'error',res.message);return;}
+  closeModal('modal-tt'); loadAdminTimetable();
+}
+async function deleteTTEntry(id){ if(!confirm('Delete this timetable entry?')) return; const res=await api(API.admin,'delete_timetable','POST',{id}); if(res.status==='ok') loadAdminTimetable(); }
+
+async function loadAdminSessions(){
+  const el=document.getElementById('a-pane-sessions');
+  el.innerHTML='<div class="loading-ov"><div class="spinner"></div></div>';
+  const res=await GET(API.admin,'all_sessions');
+  if(res.status!=='ok'){el.innerHTML=errHTML(res.message);return;}
+  el.innerHTML=`<div class="card"><div class="card-title">All Sessions <span class="badge badge-ku">${res.data.length}</span></div><div class="tw"><table><thead><tr><th>Unit</th><th>Lecturer</th><th>Date</th><th>Status</th><th>Present</th><th>Actions</th></tr></thead><tbody>${res.data.map(s=>`<tr><td><strong>${s.unit_name}</strong><br><span class="text-muted">${s.unit_code}</span></td><td>${s.lecturer_name}</td><td>${new Date(s.created_at).toLocaleDateString('en-KE')}</td><td><span class="badge ${s.status==='active'?'badge-green':'badge-gray'}">${s.status}</span></td><td>${s.attendee_count}</td><td><div class="act-row">${s.status==='active'?`<button class="btn btn-ghost btn-sm" onclick="adminEndSess(${s.id})">End</button>`:''}<button class="btn btn-danger btn-sm" onclick="adminDelSess(${s.id})">Del</button></div></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+async function adminEndSess(id){ const res=await api(API.admin,'end_session','POST',{id}); if(res.status==='ok') loadAdminSessions(); }
+async function adminDelSess(id){ if(!confirm('Delete this session and all attendance records?')) return; const res=await api(API.admin,'delete_session','POST',{id}); if(res.status==='ok') loadAdminSessions(); }
+
+// ============================================================
+// CHARTS
+// ============================================================
+function drawBar(id,labels,data,color){
+  const c=document.getElementById(id); if(!c) return;
+  const ctx=c.getContext('2d'); c.width=c.offsetWidth||400; c.height=c.offsetHeight||220;
+  const W=c.width,H=c.height,p={t:20,r:20,b:55,l:40},max=Math.max(...data,1);
+  ctx.clearRect(0,0,W,H);
+  const bw=(W-p.l-p.r)/Math.max(labels.length,1),bp=bw*0.2;
+  ctx.strokeStyle='#e0eae5'; ctx.lineWidth=1;
+  for(let i=0;i<=4;i++){const y=p.t+((H-p.t-p.b)/4)*i;ctx.beginPath();ctx.moveTo(p.l,y);ctx.lineTo(W-p.r,y);ctx.stroke();ctx.fillStyle='#5A7A6E';ctx.font='10px Outfit,sans-serif';ctx.textAlign='right';ctx.fillText(Math.round(max-(max/4)*i),p.l-5,y+4);}
+  data.forEach((val,i)=>{
+    const x=p.l+i*bw+bp,barW=bw-bp*2,barH=(val/max)*(H-p.t-p.b),y=H-p.b-barH;
+    const g=ctx.createLinearGradient(0,y,0,H-p.b);g.addColorStop(0,color);g.addColorStop(1,color+'44');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.roundRect(x,y,barW,barH,[4,4,0,0]); ctx.fill();
+    ctx.fillStyle=color; ctx.font='bold 11px Outfit,sans-serif'; ctx.textAlign='center';
+    if(barH>16) ctx.fillText(val,x+barW/2,y-5);
+    ctx.fillStyle='#5A7A6E'; ctx.font='10px Outfit,sans-serif';
+    const lbl=labels[i].length>8?labels[i].substring(0,8)+'…':labels[i];
+    ctx.save(); ctx.translate(x+barW/2,H-p.b+10); ctx.rotate(-0.5); ctx.fillText(lbl,0,0); ctx.restore();
+  });
+}
+function drawLine(id,labels,data,color){
+  const c=document.getElementById(id); if(!c) return;
+  const ctx=c.getContext('2d'); c.width=c.offsetWidth||400; c.height=c.offsetHeight||220;
+  const W=c.width,H=c.height,p={t:20,r:20,b:50,l:40},max=Math.max(...data,1);
+  ctx.clearRect(0,0,W,H);
+  if(data.length<2){ctx.fillStyle='#5A7A6E';ctx.font='13px Outfit,sans-serif';ctx.textAlign='center';ctx.fillText('Not enough data yet',W/2,H/2);return;}
+  const xs=(W-p.l-p.r)/(labels.length-1),ys=(H-p.t-p.b)/max;
+  ctx.strokeStyle='#e0eae5'; ctx.lineWidth=1;
+  for(let i=0;i<=4;i++){const y=p.t+((H-p.t-p.b)/4)*i;ctx.beginPath();ctx.moveTo(p.l,y);ctx.lineTo(W-p.r,y);ctx.stroke();ctx.fillStyle='#5A7A6E';ctx.font='10px Outfit,sans-serif';ctx.textAlign='right';ctx.fillText(Math.round(max-(max/4)*i),p.l-5,y+4);}
+  const pts=data.map((v,i)=>[p.l+i*xs,H-p.b-v*ys]);
+  const g=ctx.createLinearGradient(0,p.t,0,H-p.b);g.addColorStop(0,color+'33');g.addColorStop(1,color+'00');
+  ctx.beginPath();ctx.moveTo(pts[0][0],H-p.b);pts.forEach(([x,y])=>ctx.lineTo(x,y));ctx.lineTo(pts[pts.length-1][0],H-p.b);ctx.closePath();ctx.fillStyle=g;ctx.fill();
+  ctx.beginPath();ctx.moveTo(...pts[0]);
+  for(let i=1;i<pts.length;i++){const[x0,y0]=pts[i-1],[x1,y1]=pts[i],cx=(x0+x1)/2;ctx.bezierCurveTo(cx,y0,cx,y1,x1,y1);}
+  ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.lineJoin='round';ctx.stroke();
+  pts.forEach(([x,y],i)=>{ctx.beginPath();ctx.arc(x,y,4,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.stroke();ctx.fillStyle=color;ctx.font='bold 10px Outfit,sans-serif';ctx.textAlign='center';ctx.fillText(data[i],x,y-10);ctx.fillStyle='#5A7A6E';ctx.font='10px Outfit,sans-serif';const lbl=labels[i].length>7?labels[i].substring(0,7)+'…':labels[i];ctx.save();ctx.translate(x,H-p.b+10);ctx.rotate(-0.4);ctx.fillText(lbl,0,0);ctx.restore();});
+}
+
+// ============================================================
+// UTILITIES
+// ============================================================
+function showAlert(el,type,msg){const icons={error:'⚠️',success:'✅',info:'ℹ️',warning:'⚠️'};el.innerHTML=`<div class="alert alert-${type}"><span>${icons[type]||''}</span>${msg}</div>`;}
+function errHTML(msg){return `<div class="alert alert-error"><span>⚠️</span>${msg}</div>`;}
+function esc(str){return String(str).replace(/'/g,"\\'").replace(/"/g,'&quot;');}
+
+document.querySelectorAll('.overlay').forEach(o=>{ o.addEventListener('click',e=>{if(e.target===o){clearInterval(liveInt);o.classList.remove('open');}}); });
+
+if(!CanvasRenderingContext2D.prototype.roundRect){
+  CanvasRenderingContext2D.prototype.roundRect=function(x,y,w,h,r){if(typeof r==='number')r=[r,r,r,r];this.moveTo(x+r[0],y);this.arcTo(x+w,y,x+w,y+h,r[1]);this.arcTo(x+w,y+h,x,y+h,r[2]);this.arcTo(x,y+h,x,y,r[3]);this.arcTo(x,y,x+w,y,r[0]);};
+}
+
+// Auto-login on load
+(async()=>{
+  const res=await api(API.auth,'me','GET');
+  if(res.status==='ok'){
+    currentUser=res.data.user; currentRole=res.data.role;
+    if(currentRole==='student') loadStudentApp();
+    else if(currentRole==='lecturer') loadLecturerApp();
+    else loadAdminApp();
+  }
+})();
+</script>
+</body>
+</html>
