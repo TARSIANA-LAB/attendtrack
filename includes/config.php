@@ -3,10 +3,10 @@
 // includes/config.php
 // ==========================================================
 
-define('DB_HOST', 'localhost');
-define('DB_NAME', 'attendtrack');
+define('DB_HOST', 'mysql.railway.internal');
+define('DB_NAME', 'railway');
 define('DB_USER', 'root');   // change if needed
-define('DB_PASS', '');       // change if needed
+define('DB_PASS', 'rEcoZnuTvKDKYSYcIQZEyRDYKLcGqavk');       // change if needed
 define('DB_PORT', '3306');
 
 define('APP_NAME',    'AttendTrack');
